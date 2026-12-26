@@ -363,6 +363,9 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     if (willPresent)
     {
+        // Poll [DlssNr] hot-reload at most every 250ms (lock-free fast path)
+        Config::Instance()->PollDlssNrHotReload();
+
         // Tick feature to let it know if it's frozen
         if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
             currentFeature->TickFrozenCheck();

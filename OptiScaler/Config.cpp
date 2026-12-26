@@ -1770,6 +1770,15 @@ void Config::PollDlssNrHotReload()
     if (!_dlssNrLastCheckTick.compare_exchange_strong(last, now, std::memory_order_acq_rel))
         return;
 
+    if (_dlssNrReloadInProgress.test_and_set(std::memory_order_acquire))
+        return;
+
+    struct ReloadGuard
+    {
+        std::atomic_flag& flag;
+        ~ReloadGuard() { flag.clear(std::memory_order_release); }
+    } reloadGuard { _dlssNrReloadInProgress };
+
     if (absoluteFileName.empty())
         return;
 

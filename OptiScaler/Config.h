@@ -946,6 +946,7 @@ class Config
     std::wstring fileName = L"OptiScaler.ini";
 
     std::atomic<ULONGLONG> _dlssNrLastCheckTick { 0 };
+    std::atomic_flag _dlssNrReloadInProgress = ATOMIC_FLAG_INIT;
     FILETIME _dlssNrLastWriteTime {};
     DWORD _dlssNrLastFileSizeLow = 0;
     DWORD _dlssNrLastFileSizeHigh = 0;

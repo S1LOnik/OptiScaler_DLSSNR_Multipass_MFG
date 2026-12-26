@@ -1285,6 +1285,8 @@ static UINT64 uwpTargetFrame = 0;
 
 void MenuCommon::Present()
 {
+    Config::Instance()->PollDlssNrHotReload();
+
     _frameCount++;
 
     auto now = Util::MillisecondsNow();
@@ -1336,6 +1338,8 @@ static std::string splashMessage;
 
 void MenuCommon::UpdateRenderTiming(RenderMenuContext& ctx)
 {
+    ctx.config->PollDlssNrHotReload();
+
     auto& state = ctx.state;
     auto config = ctx.config;
     auto& now = ctx.now;
