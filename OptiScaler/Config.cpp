@@ -9,6 +9,8 @@
 #include <misc/IdentifyGpu.h>
 
 #include <SimpleIni.h>
+#include <cctype>
+#include <cmath>
 
 static CSimpleIniA ini;
 
@@ -851,6 +853,8 @@ bool Config::Reload(std::filesystem::path iniPath)
         {
             _DONTUSE_Fsr4ForceEnableInt8.set_from_config(readBool("FSR", "Fsr4ForceEnableInt8"));
         }
+
+        refreshDlssNrFileStamp(iniPath);
 
         return true;
     }
@@ -1718,7 +1722,10 @@ bool Config::SaveIni()
 
     LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
 
-    return ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
+    const bool saved = ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
+    if (saved)
+        refreshDlssNrFileStamp(absoluteFileName);
+    return saved;
 }
 
 bool Config::SaveXeFG()
@@ -1730,7 +1737,193 @@ bool Config::SaveXeFG()
     auto pathWStr = absoluteFileName.wstring();
     LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
 
-    return ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
+    const bool saved = ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
+    if (saved)
+        refreshDlssNrFileStamp(absoluteFileName);
+    return saved;
+}
+
+void Config::refreshDlssNrFileStamp(const std::filesystem::path& iniPath)
+{
+    if (iniPath.empty())
+        return;
+
+    WIN32_FILE_ATTRIBUTE_DATA fad {};
+    if (GetFileAttributesExW(iniPath.c_str(), GetFileExInfoStandard, &fad))
+    {
+        _dlssNrLastWriteTime = fad.ftLastWriteTime;
+        _dlssNrLastFileSizeLow = fad.nFileSizeLow;
+        _dlssNrLastFileSizeHigh = fad.nFileSizeHigh;
+        _dlssNrStatValid = true;
+    }
+}
+
+void Config::PollDlssNrHotReload()
+{
+    constexpr ULONGLONG kPollIntervalMs = 250;
+
+    const ULONGLONG now = GetTickCount64();
+    ULONGLONG last = _dlssNrLastCheckTick.load(std::memory_order_relaxed);
+    if (last != 0 && (now - last) < kPollIntervalMs)
+        return;
+
+    if (!_dlssNrLastCheckTick.compare_exchange_strong(last, now, std::memory_order_acq_rel))
+        return;
+
+    if (absoluteFileName.empty())
+        return;
+
+    WIN32_FILE_ATTRIBUTE_DATA fad {};
+    if (!GetFileAttributesExW(absoluteFileName.c_str(), GetFileExInfoStandard, &fad))
+        return;
+
+    if (_dlssNrStatValid && fad.ftLastWriteTime.dwLowDateTime == _dlssNrLastWriteTime.dwLowDateTime &&
+        fad.ftLastWriteTime.dwHighDateTime == _dlssNrLastWriteTime.dwHighDateTime &&
+        fad.nFileSizeLow == _dlssNrLastFileSizeLow && fad.nFileSizeHigh == _dlssNrLastFileSizeHigh)
+    {
+        return;
+    }
+
+    CSimpleIniA hotIni;
+    if (hotIni.LoadFile(absoluteFileName.c_str()) != SI_OK)
+        return;
+
+    _dlssNrLastWriteTime = fad.ftLastWriteTime;
+    _dlssNrLastFileSizeLow = fad.nFileSizeLow;
+    _dlssNrLastFileSizeHigh = fad.nFileSizeHigh;
+    _dlssNrStatValid = true;
+
+    auto readHotString = [&](const char* key) -> std::optional<std::string>
+    {
+        const char* raw = hotIni.GetValue("DlssNr", key, nullptr);
+        if (raw == nullptr)
+            return std::nullopt;
+
+        std::string value(raw);
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))
+            value.erase(value.begin());
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
+            value.pop_back();
+
+        if (value.empty())
+            return std::nullopt;
+
+        std::string lower = value;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower == "auto")
+            return std::nullopt;
+
+        return value;
+    };
+
+    auto readHotBool = [&](const char* key) -> std::optional<bool>
+    {
+        auto s = readHotString(key);
+        if (!s.has_value())
+            return std::nullopt;
+        std::string lower = *s;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower == "true" || lower == "1")
+            return true;
+        if (lower == "false" || lower == "0")
+            return false;
+        return std::nullopt;
+    };
+
+    auto readHotUInt = [&](const char* key) -> std::optional<uint32_t>
+    {
+        auto s = readHotString(key);
+        if (!s.has_value())
+            return std::nullopt;
+        try
+        {
+            size_t idx = 0;
+            unsigned long parsed = 0;
+            if (s->size() > 2 && (*s)[0] == '0' && ((*s)[1] == 'x' || (*s)[1] == 'X'))
+                parsed = std::stoul(*s, &idx, 16);
+            else
+                parsed = std::stoul(*s, &idx, 10);
+            if (idx == s->size())
+                return static_cast<uint32_t>(parsed);
+        }
+        catch (...)
+        {
+        }
+        return std::nullopt;
+    };
+
+    auto readHotFloat = [&](const char* key) -> std::optional<float>
+    {
+        auto s = readHotString(key);
+        if (!s.has_value())
+            return std::nullopt;
+        float parsed = 0.0f;
+        if (isFloat(*s, parsed) && std::isfinite(parsed))
+            return parsed;
+        return std::nullopt;
+    };
+
+    int changed = 0;
+
+    auto applyBool = [&](CustomOptional<bool>& field, const char* key)
+    {
+        const auto val = readHotBool(key);
+        if (!val.has_value())
+            return;
+        if (field.value_or_default() != *val)
+        {
+            field = *val;
+            ++changed;
+        }
+    };
+
+    auto applyUInt = [&](CustomOptional<uint32_t>& field, const char* key)
+    {
+        const auto val = readHotUInt(key);
+        if (!val.has_value())
+            return;
+        if (field.value_or_default() != *val)
+        {
+            field = *val;
+            ++changed;
+        }
+    };
+
+    auto applyFloat = [&](CustomOptional<float>& field, const char* key)
+    {
+        const auto val = readHotFloat(key);
+        if (!val.has_value())
+            return;
+        if (std::fabs(field.value_or_default() - *val) > 1e-6f)
+        {
+            field = *val;
+            ++changed;
+        }
+    };
+
+    applyBool(DlssNrEnabled, "Enabled");
+    applyUInt(DlssNrStyle, "Style");
+    applyUInt(DlssNrPreset, "Preset");
+    applyFloat(DlssNrWorkingScale, "WorkingScale");
+    applyUInt(DlssNrPasses, "Passes");
+    applyFloat(DlssNrIntensity, "Intensity");
+    applyFloat(DlssNrLocalStructure, "LocalStructure");
+    applyFloat(DlssNrLocalTone, "LocalTone");
+    applyFloat(DlssNrSkinStructure, "SkinStructure");
+    applyBool(DlssNrAutoMask, "AutoMask");
+    applyFloat(DlssNrTransferStrength, "TransferStrength");
+    applyFloat(DlssNrColourStrength, "ColourStrength");
+
+    if (changed > 0)
+    {
+        LOG_INFO("DLSS-NR hot-reloaded {} setting(s) from OptiScaler.ini "
+                 "(Enabled={}, Style={}, Preset={}, WorkingScale={:.2f}, Passes={}, Intensity={:.2f}, "
+                 "Transfer={:.2f}, Colour={:.2f})",
+                 changed, DlssNrEnabled.value_or_default(), DlssNrStyle.value_or_default(),
+                 DlssNrPreset.value_or_default(), DlssNrWorkingScale.value_or_default(),
+                 DlssNrPasses.value_or_default(), DlssNrIntensity.value_or_default(),
+                 DlssNrTransferStrength.value_or_default(), DlssNrColourStrength.value_or_default());
+    }
 }
 
 void Config::CheckUpscalerFiles()

@@ -509,6 +509,7 @@ bool EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* params, Vk
                       VkImageLayout sourceLayout)
 {
     auto& cfg = *Config::Instance();
+    cfg.PollDlssNrHotReload();
 
     if (!cfg.DlssNrEnabled.value_or_default())
     {
@@ -1093,6 +1094,8 @@ bool EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* params, Vk
 void EvaluateAfterUpscaleVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* params, VkInstance instance,
                             VkPhysicalDevice physicalDevice, VkDevice device)
 {
+    Config::Instance()->PollDlssNrHotReload();
+
     // The model runs inside the upscaler's own pipeline, at render resolution. Running it here as well
     // runs it on the enlarged frame at full cost, which is the cost the arrangement exists to avoid --
     // and a game driving a second upscaler feature arrives here once per evaluate of that one too, so

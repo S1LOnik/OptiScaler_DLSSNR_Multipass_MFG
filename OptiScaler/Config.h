@@ -3,6 +3,7 @@
 #include "SysUtils.h"
 #include "State.h"
 
+#include <atomic>
 #include <optional>
 #include <filesystem>
 
@@ -929,6 +930,7 @@ class Config
     bool LoadFromPath(const wchar_t* InPath);
     bool SaveIni();
     bool SaveXeFG();
+    void PollDlssNrHotReload();
 
     void CheckUpscalerFiles();
 
@@ -943,6 +945,13 @@ class Config
     std::filesystem::path absoluteFileName;
     std::wstring fileName = L"OptiScaler.ini";
 
+    std::atomic<ULONGLONG> _dlssNrLastCheckTick { 0 };
+    FILETIME _dlssNrLastWriteTime {};
+    DWORD _dlssNrLastFileSizeLow = 0;
+    DWORD _dlssNrLastFileSizeHigh = 0;
+    bool _dlssNrStatValid = false;
+
+    void refreshDlssNrFileStamp(const std::filesystem::path& iniPath);
     bool Reload(std::filesystem::path iniPath);
 
     std::optional<std::string> readString(std::string section, std::string key, bool lowercase = false);

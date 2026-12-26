@@ -2967,6 +2967,8 @@ void EvaluateAtSeam(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* par
                     bool preUpscale, ID3D12Resource* sourceIn = nullptr, ID3D12Resource* destIn = nullptr,
                     std::optional<D3D12_RESOURCE_STATES> destArrival = std::nullopt)
 {
+    Config::Instance()->PollDlssNrHotReload();
+
     if (!Config::Instance()->DlssNrEnabled.value_or_default())
     {
         ReportSkipOnce("it is switched off");
@@ -3202,6 +3204,8 @@ void EvaluateAtSeam(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* par
 void EvaluateAfterUpscale(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* params,
                           ID3D12CommandQueue* timingQueue)
 {
+    Config::Instance()->PollDlssNrHotReload();
+
     // The model runs inside the upscaler's own pipeline, at render resolution. Running it here as well
     // runs it on the enlarged frame at full cost, which is the cost the arrangement exists to avoid --
     // and a game driving a second upscaler feature arrives here once per evaluate of that one too, so
